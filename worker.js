@@ -6,29 +6,36 @@ import { join } from 'node:path';
 
 
 const host = '127.0.0.1';
-const port = 43771;
-const stateDir = join(process.env.LOCALAPPDATA, 'DSH-Codex-Bridge');
-const keyFile = join(stateDir, 'client.key');
+const defaultPort = 43771;
+const defaultStateDir = join(process.env.LOCALAPPDATA ?? '.', 'DSH-Codex-Bridge');
 
-const cli = join(process.env.ProgramFiles, 'DSH NEXT', 'resources', 'app',
+const cli = join(process.env.ProgramFiles ?? 'C:\\Program Files', 'DSH NEXT', 'resources', 'app',
   'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
 
 const maxBody = 128 * 1024;
 
-async function serverKey() {
+async function serverKey(stateDir) {
+  const keyFile = join(stateDir, 'client.key');
   await mkdir(stateDir, { recursive: true });
   try {
     await writeFile(keyFile, randomBytes(32).toString('hex'), { flag: 'wx' });
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
   }
-  const key = await readFile(keyFile, 'utf8');
+  const key = (await readFile(keyFile, 'utf8')).trim();
   if (!/^[a-f0-9]{64}$/.test(key)) throw new Error('Invalid bridge key file');
   return key;
 }
 
 function runTask(prompt, { cwd, cliPath, modelPatch, nodePath }) {
   return new Promise((done) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      done(result);
+    };
     const child = spawn(nodePath,
       [cliPath, '--profile', 'headless', ...(modelPatch ? ['--patch', modelPatch] : []), '--json', '-'],
       { cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
@@ -47,11 +54,13 @@ function runTask(prompt, { cwd, cliPath, modelPatch, nodePath }) {
         child.kill();
       }
     });
-    child.on('error', () => { failure = 'spawn_failed'; });
+    child.on('error', () => {
+      failure = 'spawn_failed';
+      finish({ ok: false, sessionId: undefined, error: 'spawn_failed', exitCode: null });
+    });
     child.stdin.on('error', () => {});
     child.stdin.end(prompt, 'utf8');
     child.on('close', (exitCode) => {
-      clearTimeout(timeout);
       let sessionId;
       let answer;
       for (const line of output.split('\n')) {
@@ -64,20 +73,21 @@ function runTask(prompt, { cwd, cliPath, modelPatch, nodePath }) {
         }
       }
       if (failure || exitCode !== 0 || typeof answer !== 'string') {
-        done({ ok: false, sessionId, error: failure ?? 'dsh_failed', exitCode });
+        finish({ ok: false, sessionId, error: failure ?? 'dsh_failed', exitCode });
       } else {
-        done({ ok: true, sessionId, answer });
+        finish({ ok: true, sessionId, answer });
       }
     });
   });
 }
 
-export async function startWorker({ cwd, cliPath = cli, modelPatch, nodePath = 'node' }) {
+export async function startWorker({ cwd, cliPath = cli, modelPatch, nodePath = 'node', port = defaultPort, stateDir = defaultStateDir }) {
   if (modelPatch) await readFile(modelPatch);
-  const key = Buffer.from(await serverKey());
+  const key = Buffer.from(await serverKey(stateDir));
   let busy = false;
   const server = http.createServer(async (req, res) => {
     const send = (status, body) => {
+      if (res.writableEnded) return;
       res.writeHead(status, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(body));
     };
@@ -99,12 +109,18 @@ export async function startWorker({ cwd, cliPath = cli, modelPatch, nodePath = '
     try {
       const chunks = [];
       let bytes = 0;
+      let tooLarge = false;
       for await (const chunk of req) {
         bytes += chunk.length;
-        if (bytes <= maxBody) chunks.push(chunk);
+        if (bytes > maxBody) {
+          tooLarge = true;
+          break;
+        }
+        chunks.push(chunk);
       }
-      if (bytes > maxBody) {
+      if (tooLarge) {
         send(413, { error: 'request_too_large' });
+        req.destroy();
         return;
       }
       ({ tasks } = JSON.parse(Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '')));

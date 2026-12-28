@@ -4,6 +4,9 @@
   "description": "Submit authenticated local DSH headless batches from Codex on Windows.",
   "type": "module",
   "main": "./index.js",
+  "scripts": {
+    "test": "node --test test/worker.test.mjs"
+  },
   "license": "MIT",
   "engines": {"node": ">=22", "dsh": ">=0.2.0-rc.2 <0.3.0-0"},
   "keywords": ["dsh-plugin", "deepseek-harness", "codex"],

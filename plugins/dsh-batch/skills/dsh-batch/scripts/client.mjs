@@ -5,7 +5,7 @@ const port = 43771;
 const keyFile = join(process.env.LOCALAPPDATA, 'DSH-Codex-Bridge', 'client.key');
 
 async function callWorker(mode) {
-  const key = await readFile(keyFile, 'utf8');
+  const key = (await readFile(keyFile, 'utf8')).trim();
   const request = mode === 'submit'
     ? { method: 'POST', body: await readFile(process.argv[3], 'utf8') }
     : { method: 'GET' };
@@ -22,7 +22,9 @@ async function callWorker(mode) {
 
 try {
   const mode = process.argv[2];
-  if (mode !== 'submit' && mode !== 'health') throw new Error('Usage: client.mjs health | submit tasks.json');
+  if ((mode !== 'submit' && mode !== 'health') || (mode === 'submit' && !process.argv[3])) {
+    throw new Error('Usage: client.mjs health | submit tasks.json');
+  }
   await callWorker(mode);
 } catch (error) {
   console.error(error.message);
